@@ -59,6 +59,9 @@ def _fallback(answer_type, key, a):
 
 def score(answer_type, key, output):
     ok = _strict(answer_type, key, output)
+    if not ok and answer_type == "set" and key == "NONE":  # reasoning first, bare NONE on the last line
+        last = [l.strip() for l in (output or "").splitlines() if l.strip()]
+        ok = bool(last) and _clean(last[-1]).upper() == "NONE"
     if ok or answer_type not in ("money", "int", "set") or key.upper() == "NOT IN RECORD":
         return ok
     return _fallback(answer_type, key, _clean(output))
@@ -75,8 +78,8 @@ def _strict(answer_type, key, output):
         tol = 0.005 if answer_type == "money" else (0 if answer_type == "int" else 10 ** -(len(key.split(".")[1]) if "." in key else 0) / 2)
         return abs(x - y) <= tol + 1e-9
     if answer_type == "set":
-        if key == "NONE":
-            return a.upper() == "NONE" or _set(a) == set()
+        if key == "NONE":  # an empty or missing answer is not an answer of NONE
+            return a.upper() == "NONE"
         return _set(a) == _set(key)
     return a.upper() == key.upper()
 

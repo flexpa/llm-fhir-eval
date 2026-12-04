@@ -35,18 +35,22 @@ class Store:
 
     def search(self, rtype, params):
         rs = list(self.by_type.get(rtype, []))
-        count = min(int(params.pop("_count", PAGE) or PAGE), 50)
         cur = params.pop("_cursor", None) or params.pop("_page", None)
+        page = 0
+        if cur:  # the cursor carries the original query (as a real server's next link does), so following it continues the same search
+            try:
+                tok = json.loads(base64.urlsafe_b64decode(str(cur) + "=" * (-len(str(cur)) % 4)))
+                page = tok[1]
+                if len(tok) > 3:
+                    params = dict(tok[3])
+            except Exception:
+                return {"resourceType": "OperationOutcome", "issue": [{"severity": "error", "code": "invalid", "diagnostics": "Invalid _cursor"}]}
+        query = dict(params)
+        count = min(int(params.pop("_count", PAGE) or PAGE), 50)
         els = params.pop("_elements", None)  # base FHIR: return only these top-level elements (plus id, resourceType)
         keep = None
         if els:
             keep = {"id", "resourceType"} | {e.strip() for e in (els if isinstance(els, list) else str(els).split(",")) if e.strip()}
-        page = 0
-        if cur:
-            try:
-                page = json.loads(base64.urlsafe_b64decode(str(cur) + "=" * (-len(str(cur)) % 4)))[1]
-            except Exception:
-                return {"resourceType": "OperationOutcome", "issue": [{"severity": "error", "code": "invalid", "diagnostics": "Invalid _cursor"}]}
         for k, v in params.items():
             if k == "type":
                 rs = [r for r in rs if any(c["code"] == v for c in r.get("type", {}).get("coding", []))]
@@ -82,7 +86,7 @@ class Store:
         b = {"resourceType": "Bundle", "type": "searchset", "entry": [{"resource": r} for r in chunk],
              "link": [{"relation": "self", "url": f"{rtype}"}]}
         if start + n < len(rs):
-            tok = base64.urlsafe_b64encode(json.dumps([rtype, start + n, self.salt]).encode()).decode().rstrip("=")
+            tok = base64.urlsafe_b64encode(json.dumps([rtype, start + n, self.salt, query]).encode()).decode().rstrip("=")
             b["link"].append({"relation": "next", "url": f"{rtype}?_cursor={tok}"})
         return b
 
@@ -141,6 +145,8 @@ def run_case(model, case, store, cache_dir, max_calls=80, contract=None):
                 if isinstance(c, str) and c:
                     send[idx]["content"] = [{"type": "text", "text": c, "cache_control": {"type": "ephemeral"}}]
         body = {"model": model, "messages": send, "tools": TOOLS, "max_tokens": int(os.environ.get("MAX_TOKENS", "32000")), "usage": {"include": True}, "reasoning": {"exclude": True}}
+        if os.environ.get("EVAL_EXTRA_BODY"):  # extra request fields, e.g. {"chat_template_kwargs": {"enable_thinking": true}} for the MedGemma 2 thinking run
+            body.update(json.loads(os.environ["EVAL_EXTRA_BODY"]))
         key = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
         f = os.path.join(cache_dir, key + ".json")
         if os.path.exists(f):
