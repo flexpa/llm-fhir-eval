@@ -1,0 +1,64 @@
+--- retrieval.orig.py	2026-12-03 20:30:07.737261397 -0800
++++ evh/ev/gen/retrieval.py	2026-12-03 20:30:07.779536184 -0800
+@@ -35,18 +35,22 @@
+ 
+     def search(self, rtype, params):
+         rs = list(self.by_type.get(rtype, []))
+-        count = min(int(params.pop("_count", PAGE) or PAGE), 50)
+         cur = params.pop("_cursor", None) or params.pop("_page", None)
+-        els = params.pop("_elements", None)  # base FHIR: return only these top-level elements (plus id, resourceType)
+-        keep = None
+-        if els:
+-            keep = {"id", "resourceType"} | {e.strip() for e in (els if isinstance(els, list) else str(els).split(",")) if e.strip()}
+         page = 0
+-        if cur:
++        if cur:  # the cursor carries the original query (as a real server's next link does), so following it continues the same search
+             try:
+-                page = json.loads(base64.urlsafe_b64decode(str(cur) + "=" * (-len(str(cur)) % 4)))[1]
++                tok = json.loads(base64.urlsafe_b64decode(str(cur) + "=" * (-len(str(cur)) % 4)))
++                page = tok[1]
++                if len(tok) > 3:
++                    params = dict(tok[3])
+             except Exception:
+                 return {"resourceType": "OperationOutcome", "issue": [{"severity": "error", "code": "invalid", "diagnostics": "Invalid _cursor"}]}
++        query = dict(params)
++        count = min(int(params.pop("_count", PAGE) or PAGE), 50)
++        els = params.pop("_elements", None)  # base FHIR: return only these top-level elements (plus id, resourceType)
++        keep = None
++        if els:
++            keep = {"id", "resourceType"} | {e.strip() for e in (els if isinstance(els, list) else str(els).split(",")) if e.strip()}
+         for k, v in params.items():
+             if k == "type":
+                 rs = [r for r in rs if any(c["code"] == v for c in r.get("type", {}).get("coding", []))]
+@@ -82,7 +86,7 @@
+         b = {"resourceType": "Bundle", "type": "searchset", "entry": [{"resource": r} for r in chunk],
+              "link": [{"relation": "self", "url": f"{rtype}"}]}
+         if start + n < len(rs):
+-            tok = base64.urlsafe_b64encode(json.dumps([rtype, start + n, self.salt]).encode()).decode().rstrip("=")
++            tok = base64.urlsafe_b64encode(json.dumps([rtype, start + n, self.salt, query]).encode()).decode().rstrip("=")
+             b["link"].append({"relation": "next", "url": f"{rtype}?_cursor={tok}"})
+         return b
+ 
+--- score.orig.py	2026-12-03 20:30:07.738499977 -0800
++++ evh/ev/gen/score.py	2026-12-03 20:30:07.780129047 -0800
+@@ -59,6 +59,9 @@
+ 
+ def score(answer_type, key, output):
+     ok = _strict(answer_type, key, output)
++    if not ok and answer_type == "set" and key == "NONE":  # reasoning first, bare NONE on the last line
++        last = [l.strip() for l in (output or "").splitlines() if l.strip()]
++        ok = bool(last) and _clean(last[-1]).upper() == "NONE"
+     if ok or answer_type not in ("money", "int", "set") or key.upper() == "NOT IN RECORD":
+         return ok
+     return _fallback(answer_type, key, _clean(output))
+@@ -75,8 +78,8 @@
+         tol = 0.005 if answer_type == "money" else (0 if answer_type == "int" else 10 ** -(len(key.split(".")[1]) if "." in key else 0) / 2)
+         return abs(x - y) <= tol + 1e-9
+     if answer_type == "set":
+-        if key == "NONE":
+-            return a.upper() == "NONE" or _set(a) == set()
++        if key == "NONE":  # an empty or missing answer is not an answer of NONE
++            return a.upper() == "NONE"
+         return _set(a) == _set(key)
+     return a.upper() == key.upper()
+ 
